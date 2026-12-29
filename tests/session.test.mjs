@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { BoxSession } from '../js/box.js';
-import { buildFrame, parseFrame, asciiToBytes } from '../js/protocol.js';
+import { buildVersionReply, parseFrame } from '../js/protocol.js';
 
 /** 最小假传输层：记录写入的帧，可按需回包 */
 class FakeTransport {
@@ -24,7 +24,7 @@ class FakeTransport {
 test('新表盘协议回包 → 读到版本', async () => {
   const transport = new FakeTransport((frame, tr) => {
     if (frame.cmd === 0xb0 && frame.sub === 0x04) {
-      setTimeout(() => tr.emit(buildFrame(0xb0, 0x05, asciiToBytes('HUARN_20250612'))), 5);
+      setTimeout(() => tr.emit(buildVersionReply('HUARN_20250612', 'new')), 5);
     }
   });
   const session = new BoxSession(transport, { timeoutMs: 200, attempts: 2, retryDelayMs: 10 });
@@ -32,7 +32,6 @@ test('新表盘协议回包 → 读到版本', async () => {
 
   const res = await session.readDialVersion();
   assert.deepEqual(res, { protocol: 'new', version: 'HUARN_20250612' });
-  assert.equal(session.dashboardOtaVersion, 'HUARN_20250612');
   // 新旧两种请求都写到了 DATA 特征
   assert.equal(transport.writes.length, 2);
 });
@@ -40,8 +39,7 @@ test('新表盘协议回包 → 读到版本', async () => {
 test('只有旧表盘协议回包 → 读到版本', async () => {
   const transport = new FakeTransport((frame, tr) => {
     if (frame.cmd === 0xfe && frame.sub === 0x00 && frame.data[1] === 135) {
-      const payload = [0x2e, 135, 0x00, ...asciiToBytes('HANCN_20250612'), 0x00];
-      setTimeout(() => tr.emit(buildFrame(0xfe, 0x00, payload)), 5);
+      setTimeout(() => tr.emit(buildVersionReply('HANCN_20250612', 'legacy')), 5);
     }
   });
   const session = new BoxSession(transport, { timeoutMs: 200, attempts: 2, retryDelayMs: 10 });
@@ -58,7 +56,6 @@ test('表盘无应答 → 返回 null（重试后）', async () => {
 
   const res = await session.readDialVersion();
   assert.equal(res, null);
-  assert.equal(session.dashboardOtaVersion, '');
   assert.equal(transport.writes.length, 4); // 2 次尝试 × 2 种协议
 });
 

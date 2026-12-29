@@ -44,7 +44,7 @@ URL 加 `?mock=1` 会启用模拟盒子：不碰蓝牙，但走同一套协议�
    （固定 `isOverseas: true`，见 [ADR 0002](docs/adr/0002-overseas-version-config.md)）。
    版本串含 `HUAR` → 华锐（A 档），含 `HANC` → 瀚彩（B 档），其余按华锐；
    `latest.trim() !== 当前版本.trim()` 即需更新。
-4. **更新弹层**：说明 +「下载仪表盘 UI 固件」。下载带进度（流式读 `Content-Length`），完成后另存
+4. **更新弹层**：说明 +「下载圆形表盘 UI 固件」。下载带进度（流式读 `Content-Length`），完成后另存
    `update.bin`，支持 Web Share 的浏览器多给一个「分享文件」。
 5. 安装是手动的：本站不通过 BLE 推固件，也不提供教程视频。
 
@@ -72,9 +72,11 @@ js/cloud.js         云端 GraphQL 版本配置
 js/download.js      流式下载 + 另存 update.bin
 js/spring.js        spring（damping ratio + response）、动量投影、橡皮筋
 js/sheet.js         可拖拽 / 可中断的底部弹层
+js/dial-art.js      表盘刻度与进度弧绘制
+js/update-flow.js   更新弹层内的下载 / 进度 / 完成 / 分享流程
 js/app.js           界面状态机与交互接线
-serve.py            本地 HTTP/HTTPS 静态服务器（--https 自签证书）
-tests/              Node 单测（协议帧 / 会话）
+serve.py            本地 HTTP/HTTPS 静态服务器（--https 自签证书，拒绝访问 .git 与 certs）
+tests/              Node 单测（协议帧 / 会话 / 弹簧）
 GLOSSARY.md         领域术语表
 docs/adr/           架构决策记录
 ```
@@ -94,4 +96,4 @@ node --test tests/     # 或 npm test
 
 - 未在真机上实测（BLE 链路按小程序源码实现，协议层有单测 + `?mock=1` 全流程演示）。
 - 云端 `isOverseas: false` 档目前返回占位 `{"a": 1}`，站点固定请求 `true` 档。
-- 不支持 Web Bluetooth 的浏览器只显示提示，不做降级。
+- 不支持 Web Bluetooth 的浏览器无法连接小特盒子，只显示提示；「盒子不在身边？直接下载固件」的无盒子下载不受影响，仍可用。

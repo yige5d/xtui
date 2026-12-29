@@ -13,7 +13,6 @@ export class Sheet {
   constructor(sheetEl, scrimEl, options = {}) {
     this.el = sheetEl;
     this.scrim = scrimEl;
-    this.onOpen = options.onOpen || (() => {});
     this.onClose = options.onClose || (() => {});
     this.canDismiss = options.canDismiss || (() => true);
 
@@ -75,7 +74,6 @@ export class Sheet {
       this._animateTo(0, {});
     }
 
-    this.onOpen();
     try {
       this.el.focus({ preventScroll: true });
     } catch {}

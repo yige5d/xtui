@@ -72,28 +72,7 @@
         </div>
         <h2 class="picker-title">选择你的表盘档位</h2>
         <p class="picker-hint">之前连过盒子 / app 固件升级页里看到的表盘版本串：含 <code>HUAR</code> 选华锐，含 <code>HANC</code> 选瀚彩。</p>
-        <div class="variant-options">
-          <button class="variant-option" id="pickVariantA" type="button">
-            <span class="variant-left">
-              <span class="variant-name">华锐</span>
-              <span class="variant-meta">版本号含 <code>HUAR</code></span>
-            </span>
-            <span class="variant-right">
-              <span class="variant-right-label">最新版本</span>
-              <span class="variant-latest-value" id="latestA">—</span>
-            </span>
-          </button>
-          <button class="variant-option" id="pickVariantB" type="button">
-            <span class="variant-left">
-              <span class="variant-name">瀚彩</span>
-              <span class="variant-meta">版本号含 <code>HANC</code></span>
-            </span>
-            <span class="variant-right">
-              <span class="variant-right-label">最新版本</span>
-              <span class="variant-latest-value" id="latestB">—</span>
-            </span>
-          </button>
-        </div>
+        <div class="variant-options" id="variantOptions"></div>
       </section>
 
       <section class="card dial-card" id="dialCard" hidden aria-live="polite">
@@ -108,7 +87,7 @@
             <span class="version-value" id="currentVersion">—</span>
           </div>
           <span class="version-arrow" id="versionArrow" aria-hidden="true">→</span>
-          <div class="version-block">
+          <div class="version-block" id="latestVersionBlock">
             <span class="version-label">最新版本</span>
             <span class="version-value" id="latestVersion">—</span>
           </div>
@@ -155,10 +134,10 @@
     </div>
 
     <div class="sheet-body">
-      <p class="sheet-info">本次需更新仪表盘 UI 固件。<br />请下载并手动安装固件，即可完成更新。</p>
+      <p class="sheet-info">本次需更新圆形表盘 UI 固件。<br />请下载并手动安装固件，即可完成更新。</p>
 
       <div class="sheet-view" id="sheetIdle">
-        <button class="button button--primary button--wide" id="downloadBtn" type="button">下载仪表盘 UI 固件</button>
+        <button class="button button--primary button--wide" id="downloadBtn" type="button">下载圆形表盘 UI 固件</button>
       </div>
 
       <div class="sheet-view" id="sheetProgress" hidden>

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   buildFrame,
+  buildVersionReply,
   parseFrame,
   FrameSplitter,
   newProtocolVersionRequest,
@@ -12,6 +13,7 @@ import {
   dialVariantBrand,
   isUpgradeAvailable,
   asciiToBytes,
+  DIAL_VARIANTS,
 } from '../js/protocol.js';
 
 test('新协议查询表盘版本：写 0xB0/0x04 的完整帧', () => {
@@ -26,16 +28,13 @@ test('旧协议查询表盘版本：0xFE 隧道 + dataType=135 的完整帧', ()
 });
 
 test('新协议回包 → Dial Version', () => {
-  const frame = buildFrame(0xb0, 0x05, asciiToBytes('HUARN_20250612'));
+  const frame = buildVersionReply('HUARN_20250612', 'new');
   const parsed = parseFrame(frame);
   assert.deepEqual(parseDialVersionFrame(parsed), { protocol: 'new', version: 'HUARN_20250612' });
 });
 
 test('旧协议回包 → Dial Version', () => {
-  const version = asciiToBytes('HANCN_20250612');
-  const payload = [0x2e, 135, 0x00, ...version];
-  payload.push((0xff ^ payload.reduce((a, b) => a + b, 0)) & 0xff);
-  const frame = buildFrame(0xfe, 0x00, payload);
+  const frame = buildVersionReply('HANCN_20250612', 'legacy');
   const parsed = parseFrame(frame);
   assert.deepEqual(parseDialVersionFrame(parsed), { protocol: 'legacy', version: 'HANCN_20250612' });
 });
@@ -77,6 +76,16 @@ test('Dial Variant 展示名：A → 华锐，B → 瀚彩', () => {
   assert.equal(dialVariantBrand('A'), '华锐');
   assert.equal(dialVariantBrand('B'), '瀚彩');
   assert.equal(dialVariantBrand('?'), '华锐');
+});
+
+test('Dial Variant 定义：华锐含 HUAR、瀚彩含 HANC', () => {
+  assert.deepEqual(
+    Object.values(DIAL_VARIANTS).map((v) => [v.key, v.brand, v.hint]),
+    [
+      ['A', '华锐', 'HUAR'],
+      ['B', '瀚彩', 'HANC'],
+    ]
+  );
 });
 
 test('Upgrade Available：去首尾空白后比较', () => {

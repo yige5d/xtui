@@ -1,8 +1,8 @@
 // download.js — 下载 Dial UI Firmware（带进度）并触发另存为 update.bin。
 // CDN 允许跨域（access-control-allow-origin: *），Content-Length 可读，用流式读取报进度。
 
-export async function fetchFirmwareBlob(url, { onProgress, signal } = {}) {
-  const res = await fetch(url, { signal });
+export async function fetchFirmwareBlob(url, { onProgress } = {}) {
+  const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
   const total = Number(res.headers.get('content-length')) || 0;
@@ -28,12 +28,12 @@ export async function fetchFirmwareBlob(url, { onProgress, signal } = {}) {
   return { blob: new Blob(chunks, { type: 'application/octet-stream' }), size: loaded };
 }
 
-/** 触发浏览器另存为；文件名固定 update.bin */
-export function saveBlob(blob, filename) {
+/** 触发浏览器另存为 update.bin */
+export function saveBlob(blob) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = filename;
+  a.download = 'update.bin';
   a.rel = 'noopener';
   a.style.display = 'none';
   document.body.appendChild(a);

@@ -10,7 +10,6 @@ const NAME_FILTERS = [
   { namePrefix: 'XiaoteBox' },
   { namePrefix: 'xiaotebox' },
   { namePrefix: 'Xiaotebox' },
-  { namePrefix: 'XiaoteBO' },
 ];
 
 export function webBluetoothSupported() {
@@ -21,23 +20,18 @@ export function webBluetoothSupported() {
   );
 }
 
-function isPickerCancel(err) {
+/** 系统蓝牙选择器被用户取消 / 关掉 */
+export function isPickerCancel(err) {
   const msg = String((err && err.message) || err || '');
   return (err && err.name === 'NotFoundError') || /cancel|user dismissed/i.test(msg) || /用户取消/i.test(msg);
 }
 
 /** 弹出系统蓝牙选择器（必须在用户手势里同步调用） */
-export async function requestBoxDevice() {
-  const options = { filters: NAME_FILTERS, optionalServices: [DATA_SERVICE] };
-  try {
-    return await navigator.bluetooth.requestDevice(options);
-  } catch (err) {
-    if (isPickerCancel(err)) throw err;
-    if (/filter|unsupported|not implemented/i.test(String(err && err.message))) {
-      return navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [DATA_SERVICE] });
-    }
-    throw err;
-  }
+export function requestBoxDevice() {
+  return navigator.bluetooth.requestDevice({
+    filters: NAME_FILTERS,
+    optionalServices: [DATA_SERVICE],
+  });
 }
 
 /** 本来源已授权过的设备（快捷重连） */

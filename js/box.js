@@ -22,7 +22,6 @@ export class BoxSession {
     this.retryDelayMs = options.retryDelayMs ?? VERSION_RETRY_DELAY_MS;
 
     this.connected = false;
-    this.dashboardOtaVersion = '';
     this._splitter = new FrameSplitter();
     this._waiters = new Set();
     this._writeChain = Promise.resolve();
@@ -78,29 +77,28 @@ export class BoxSession {
 
   /** 一次尝试：新旧协议并发出手，等任一协议的回包 */
   async _attemptVersion() {
-    const match = (frame) => parseDialVersionFrame(frame) !== null;
-    const map = (frame) => parseDialVersionFrame(frame);
-
-    const a = this._wait(match, this.timeoutMs, map);
-    const b = this._wait(match, this.timeoutMs, map);
+    const reply = this._wait(
+      (frame) => parseDialVersionFrame(frame) !== null,
+      this.timeoutMs,
+      (frame) => parseDialVersionFrame(frame)
+    );
 
     const writes = Promise.allSettled([
       this._write(newProtocolVersionRequest()),
       this._write(legacyDialVersionRequest()),
     ]);
-    const writeFailed = writes.then((results) => {
+    // 两次写都失败就直接结束等待；至少一次写成功则继续等回包
+    const writeOutcome = writes.then((results) => {
       if (results.every((r) => r.status === 'rejected')) throw results[0].reason;
-      return new Promise(() => {}); // 至少一次写成功：继续等回包
+      return new Promise(() => {});
     });
 
     try {
-      return await Promise.race([a.promise, b.promise, writeFailed]);
+      return await Promise.race([reply.promise, writeOutcome]);
     } finally {
-      a.cancel();
-      b.cancel();
-      a.promise.catch(() => {});
-      b.promise.catch(() => {});
-      writeFailed.catch(() => {});
+      reply.cancel();
+      reply.promise.catch(() => {});
+      writeOutcome.catch(() => {});
     }
   }
 
@@ -114,16 +112,12 @@ export class BoxSession {
       if (!this.connected) throw new Error('disconnected');
       try {
         const result = await this._attemptVersion();
-        if (result && result.version) {
-          this.dashboardOtaVersion = result.version;
-          return result;
-        }
+        if (result && result.version) return result;
       } catch (err) {
         if (!this.connected) throw new Error('disconnected');
       }
       if (attempt < this.attempts) await sleep(this.retryDelayMs);
     }
-    this.dashboardOtaVersion = '';
     return null;
   }
 }

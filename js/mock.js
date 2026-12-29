@@ -6,11 +6,38 @@
 //   ?mock=legacy    只有旧表盘协议应答
 //   ?mock=cloudfail 云端版本配置请求失败
 
-import { parseFrame, buildFrame, asciiToBytes, DIAL_TUNNEL_MAGIC, DIAL_DATA_TYPE_VERSION } from './protocol.js';
+import {
+  buildVersionReply,
+  parseFrame,
+  CMD_DIAL,
+  CMD_TUNNEL,
+  DIAL_TUNNEL_MAGIC,
+  DIAL_DATA_TYPE_VERSION,
+  DIAL_SUB_VERSION_QUERY,
+} from './protocol.js';
+import { dialConfigFor } from './cloud.js';
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export const MOCK_CASES = ['update', 'latest', 'nodial', 'legacy', 'cloudfail'];
+const MOCK_CASES = ['update', 'latest', 'nodial', 'legacy', 'cloudfail'];
+
+function latestOf(cloud) {
+  const conf = dialConfigFor(cloud && cloud.conf, 'A');
+  return conf ? conf.latest : '';
+}
+
+/** 每个 mock case 的行为：版本从哪来、超时、是否等云端、云端是否失败 */
+export const MOCK_SPECS = {
+  update: { version: () => 'HUARN_20250611' },
+  latest: { waitCloud: true, version: (cloud) => latestOf(cloud) || 'HUARN_20250612' },
+  nodial: { mode: 'nodial', session: { timeoutMs: 600, attempts: 3, retryDelayMs: 120 } },
+  legacy: { legacyOnly: true, version: () => 'HUARN_20250611' },
+  cloudfail: { cloudFail: true, version: () => 'HUARN_20250611' },
+};
+
+export function mockSpec(name) {
+  return Object.prototype.hasOwnProperty.call(MOCK_SPECS, name) ? MOCK_SPECS[name] : MOCK_SPECS.update;
+}
 
 export function mockCaseFromUrl(search = typeof location !== 'undefined' ? location.search : '') {
   const params = new URLSearchParams(search);
@@ -18,6 +45,15 @@ export function mockCaseFromUrl(search = typeof location !== 'undefined' ? locat
   const value = params.get('mock');
   if (value === '1' || !value) return 'update';
   return MOCK_CASES.includes(value) ? value : 'update';
+}
+
+export function createMockBox(name, { cloud } = {}) {
+  const spec = mockSpec(name);
+  return new MockBox({
+    mode: spec.mode,
+    legacyOnly: spec.legacyOnly,
+    getVersion: () => (spec.version ? String(spec.version(cloud)) : ''),
+  });
 }
 
 export class MockBox {
@@ -28,7 +64,7 @@ export class MockBox {
 
     this._getVersion = options.getVersion || (() => 'HUARN_20250611');
     this._mode = options.mode || 'dial'; // 'dial' | 'nodial'
-    this._protocol = options.protocol || 'both'; // 'both' | 'new' | 'legacy'
+    this._legacyOnly = !!options.legacyOnly;
 
     this.connected = false;
     this._timers = new Set();
@@ -51,21 +87,19 @@ export class MockBox {
     const frame = parseFrame(bytes);
     if (!frame || this._mode === 'nodial') return;
 
-    const wantsNew = frame.cmd === 0xb0 && frame.sub === 0x04;
+    const wantsNew = frame.cmd === CMD_DIAL && frame.sub === DIAL_SUB_VERSION_QUERY;
     const wantsLegacy =
-      frame.cmd === 0xfe &&
+      frame.cmd === CMD_TUNNEL &&
       frame.sub === 0x00 &&
       frame.data.length >= 2 &&
       frame.data[0] === DIAL_TUNNEL_MAGIC &&
       frame.data[1] === DIAL_DATA_TYPE_VERSION;
 
-    if (this._protocol !== 'legacy' && wantsNew) {
-      this._later(140, () => buildFrame(0xb0, 0x05, asciiToBytes(this._getVersion())));
+    if (!this._legacyOnly && wantsNew) {
+      this._later(140, () => buildVersionReply(this._getVersion(), 'new'));
     }
-    if (this._protocol !== 'new' && wantsLegacy) {
-      const payload = [DIAL_TUNNEL_MAGIC, DIAL_DATA_TYPE_VERSION, 0x00, ...asciiToBytes(this._getVersion())];
-      payload.push((0xff ^ payload.reduce((sum, b) => sum + b, 0)) & 0xff);
-      this._later(210, () => buildFrame(0xfe, 0x00, payload));
+    if (wantsLegacy) {
+      this._later(210, () => buildVersionReply(this._getVersion(), 'legacy'));
     }
   }
 

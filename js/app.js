@@ -1,18 +1,21 @@
 // app.js — 界面状态机与交互接线（纯 DOM，无框架）。
 //
-// 流程：连接小特盒子（BLE）→ 读 Dial Version → 云端比对 → 更新弹层 → 下载 update.bin。
+// 流程：连接小特盒子（BLE）→ 读 Dial Version → 云端比对 → 更新弹层 → 下载 update.bin；
+// 或盒子不在身边：自己选 Dial Variant 直接下载（No-Box Download）。
 
 import { BoxSession } from './box.js';
-import { dialVariant, dialVariantBrand, isUpgradeAvailable } from './protocol.js';
+import { DIAL_VARIANTS, dialVariant, dialVariantBrand, isUpgradeAvailable } from './protocol.js';
 import { fetchCloudVersions, dialConfigFor } from './cloud.js';
 import {
   webBluetoothSupported,
   requestBoxDevice,
   getGrantedBoxDevices,
+  isPickerCancel,
   WebBluetoothBox,
 } from './web-ble.js';
-import { MockBox, mockCaseFromUrl } from './mock.js';
-import { fetchFirmwareBlob, saveBlob } from './download.js';
+import { createMockBox, mockCaseFromUrl, mockSpec } from './mock.js';
+import { UpdateFlow } from './update-flow.js';
+import { buildDialTicks, setDialArc } from './dial-art.js';
 import { Sheet } from './sheet.js';
 
 const $ = (id) => document.getElementById(id);
@@ -37,10 +40,7 @@ const els = {
   noBoxEntryWrap: $('noBoxEntryWrap'),
   noBoxEntry: $('noBoxEntry'),
   noBoxPickCard: $('noBoxPickCard'),
-  pickVariantA: $('pickVariantA'),
-  pickVariantB: $('pickVariantB'),
-  latestA: $('latestA'),
-  latestB: $('latestB'),
+  variantOptions: $('variantOptions'),
   noBoxBackBtn: $('noBoxBackBtn'),
 
   dialCard: $('dialCard'),
@@ -48,6 +48,7 @@ const els = {
   dialPill: $('dialPill'),
   versions: $('versions'),
   currentVersionBlock: $('currentVersionBlock'),
+  latestVersionBlock: $('latestVersionBlock'),
   versionArrow: $('versionArrow'),
   currentVersion: $('currentVersion'),
   latestVersion: $('latestVersion'),
@@ -85,25 +86,41 @@ const els = {
   toast: $('toast'),
 };
 
-const ARC_LENGTH = 2 * Math.PI * 116;
+const emptyDial = () => ({ status: 'idle', version: '' });
 
 const state = {
   mockCase: null,
   supported: true,
   phase: 'idle', // idle | connecting | reading | connected
   box: null, // { transport, session, name }
-  dial: { status: 'idle', version: '', protocol: '' }, // idle | reading | ok | none
+  dial: emptyDial(), // status: idle | reading | ok | none
   cloud: { status: 'idle', data: null, error: null }, // idle | loading | ready | error
   noBox: null, // null | { step: 'pick' | 'selected', variant: 'A' | 'B' | null }
   grantedDevices: [],
   lastDevice: null,
   problemAction: null,
-  download: { status: 'idle', progress: null, loaded: 0, total: 0, blob: null, file: null },
 };
 
+const updateFlow = new UpdateFlow(
+  {
+    sheetIdle: els.sheetIdle,
+    sheetProgress: els.sheetProgress,
+    sheetDone: els.sheetDone,
+    sheetError: els.sheetError,
+    downloadBtn: els.downloadBtn,
+    retryDownloadBtn: els.retryDownloadBtn,
+    redownloadBtn: els.redownloadBtn,
+    progressTrack: els.progressTrack,
+    progressFill: els.progressFill,
+    progressPct: els.progressPct,
+    shareBtn: els.shareBtn,
+  },
+  { getInfo: currentDialInfo, toast }
+);
+
 const sheet = new Sheet(els.updateSheet, els.scrim, {
-  canDismiss: () => state.download.status !== 'downloading',
-  onClose: () => resetSheet(),
+  canDismiss: () => !updateFlow.busy,
+  onClose: () => updateFlow.reset(),
 });
 
 /* ------------------------------------------------------------------ */
@@ -118,14 +135,14 @@ function currentDialInfo() {
     const variant = state.noBox.variant;
     const conf = dialConfigFor(state.cloud.data.conf, variant);
     if (!conf || !conf.latest) return null;
-    return { variant, conf, upgrade: true, noBox: true };
+    return { variant, conf, noBox: true, canUpdate: true };
   }
 
   if (!state.box || state.dial.status !== 'ok') return null;
   const variant = dialVariant(state.dial.version);
   const conf = dialConfigFor(state.cloud.data.conf, variant);
   if (!conf || !conf.latest) return null;
-  return { variant, conf, upgrade: isUpgradeAvailable(state.dial.version, conf.latest), noBox: false };
+  return { variant, conf, noBox: false, canUpdate: isUpgradeAvailable(state.dial.version, conf.latest) };
 }
 
 function shortVersion(version) {
@@ -148,6 +165,33 @@ function unsupportedText() {
   if (ios) return 'Safari 不支持 Web Bluetooth。请改用 Bluefy 浏览器打开本页。';
   if (/Android/i.test(ua)) return '请使用 Android 上的 Chrome 或 Edge 浏览器打开本页。';
   return '请使用桌面版 Chrome 或 Edge 浏览器打开本页。';
+}
+
+function cloudErrorProblem() {
+  return { title: '云端获取失败', body: '请检查网络连接后重试。', action: 'retry-cloud' };
+}
+
+function noConfigProblem() {
+  return { title: '暂无版本配置', body: '云端没有返回对应的版本信息，请稍后重试。', action: 'retry-cloud' };
+}
+
+function currentProblem({ connected, busy, dialOk, cloudReady, info }) {
+  if (connected && !busy) {
+    if (state.dial.status === 'none') {
+      return { title: '未检测到圆形表盘', body: '请将表盘通电开机后，再次尝试读取。', action: 'retry-dial' };
+    }
+    if (dialOk) {
+      if (state.cloud.status === 'error') return cloudErrorProblem();
+      if (cloudReady && !info) return noConfigProblem();
+    }
+    return null;
+  }
+
+  if (!connected && state.noBox) {
+    if (state.cloud.status === 'error') return cloudErrorProblem();
+    if (state.noBox.step === 'selected' && cloudReady && !info) return noConfigProblem();
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -185,79 +229,13 @@ function render() {
   els.noBoxEntryWrap.hidden = !idle;
 
   // 状态条
-  let strip = '';
-  let spinning = false;
-  if (state.phase === 'connecting') {
-    strip = '正在连接小特盒子…';
-    spinning = true;
-  } else if (state.phase === 'reading' || (connected && state.dial.status === 'reading')) {
-    strip = '正在读取表盘版本…';
-    spinning = true;
-  } else if (connected && dialOk && (state.cloud.status === 'loading' || state.cloud.status === 'idle')) {
-    strip = '正在检查更新…';
-    spinning = true;
-  } else if (connected) {
-    strip = `已连接 · ${state.box.name}`;
-  } else if (noBoxActive) {
-    if (noBox.step === 'pick') {
-      strip = '选择表盘档位，直接下载最新固件';
-    } else if (state.cloud.status === 'loading' || state.cloud.status === 'idle') {
-      strip = '正在检查更新…';
-      spinning = true;
-    } else if (state.cloud.status === 'ready' && info) {
-      strip = `无盒子下载 · ${dialVariantBrand(info.variant)}`;
-    } else {
-      strip = '无盒子下载 · 直接下载固件';
-    }
-  } else if (idle && state.supported) {
-    strip = '连接小特盒子，读取表盘版本并检查更新';
-  } else if (idle && !state.supported) {
-    strip = '当前环境无法连接蓝牙';
-  }
-  els.statusText.textContent = strip;
-  els.statusSpinner.hidden = !spinning;
+  const status = statusLine({ connected, noBoxActive, idle, dialOk, info });
+  els.statusText.textContent = status.text;
+  els.statusSpinner.hidden = !status.spinning;
 
   // 问题卡片
-  let problem = null;
-  if (connected && !busy) {
-    if (state.dial.status === 'none') {
-      problem = {
-        title: '未检测到圆形表盘',
-        body: '请将表盘通电开机后，再次尝试读取。',
-        action: 'retry-dial',
-      };
-    } else if (dialOk) {
-      if (state.cloud.status === 'error') {
-        problem = {
-          title: '获取版本信息失败',
-          body: '请检查网络连接后重试。',
-          action: 'retry-cloud',
-        };
-      } else if (cloudReady && !info) {
-        problem = {
-          title: '暂无表盘版本配置',
-          body: '云端没有返回该表盘的版本信息，请稍后重试。',
-          action: 'retry-cloud',
-        };
-      }
-    }
-  } else if (noBoxActive) {
-    if (state.cloud.status === 'error') {
-      problem = {
-        title: '获取版本信息失败',
-        body: '请检查网络连接后重试。',
-        action: 'retry-cloud',
-      };
-    } else if (noBox.step === 'selected' && cloudReady && !info) {
-      problem = {
-        title: '暂无表盘版本配置',
-        body: '云端没有返回该档位的版本信息，请稍后重试。',
-        action: 'retry-cloud',
-      };
-    }
-  }
+  const problem = currentProblem({ connected, busy, dialOk, cloudReady, info });
   state.problemAction = problem ? problem.action : null;
-
   els.problemCard.hidden = !problem;
   if (problem) {
     els.problemTitle.textContent = problem.title;
@@ -269,9 +247,10 @@ function render() {
   els.noBoxPickCard.hidden = !showPick;
   if (showPick) renderNoBoxPicker();
 
-  // 无盒子：返回链接
-  els.noBoxBackBtn.hidden = !noBoxActive;
-  if (noBoxActive) els.noBoxBackBtn.textContent = state.supported ? '← 连接小特盒子' : '← 返回';
+  // 无盒子：返回链接（选完档后由「换一档」返回，不重复显示）
+  const showNoBoxBack = noBoxActive && (!!problem || noBox.step !== 'selected');
+  els.noBoxBackBtn.hidden = !showNoBoxBack;
+  if (showNoBoxBack) els.noBoxBackBtn.textContent = state.supported ? '← 连接小特盒子' : '← 返回';
 
   // 表盘卡片
   const showDialCard =
@@ -282,31 +261,62 @@ function render() {
   renderDialHero();
 }
 
+function statusLine({ connected, noBoxActive, idle, dialOk, info }) {
+  if (state.phase === 'connecting') return { text: '正在连接小特盒子…', spinning: true };
+  if (state.phase === 'reading' || (connected && state.dial.status === 'reading')) {
+    return { text: '正在读取表盘版本…', spinning: true };
+  }
+  if (connected && dialOk && (state.cloud.status === 'loading' || state.cloud.status === 'idle')) {
+    return { text: '正在检查更新…', spinning: true };
+  }
+  if (connected) return { text: `已连接 · ${state.box.name}`, spinning: false };
+
+  if (noBoxActive) {
+    if (state.noBox.step === 'pick') return { text: '选择表盘档位，直接下载最新固件', spinning: false };
+    if (state.cloud.status === 'loading' || state.cloud.status === 'idle') {
+      return { text: '正在检查更新…', spinning: true };
+    }
+    if (state.cloud.status === 'ready' && info) {
+      return { text: `无盒子下载 · ${dialVariantBrand(info.variant)}`, spinning: false };
+    }
+    return { text: '无盒子下载 · 直接下载固件', spinning: false };
+  }
+
+  if (idle && state.supported) return { text: '连接小特盒子，读取表盘版本并检查更新', spinning: false };
+  if (idle && !state.supported) return { text: '当前环境无法连接蓝牙', spinning: false };
+  return { text: '', spinning: false };
+}
+
 function renderNoBoxPicker() {
   const conf = state.cloud.status === 'ready' && state.cloud.data ? state.cloud.data.conf : null;
   const pending = state.cloud.status === 'loading' || state.cloud.status === 'idle';
-  for (const [variant, el] of [
-    ['A', els.latestA],
-    ['B', els.latestB],
-  ]) {
-    const c = conf ? dialConfigFor(conf, variant) : null;
+  for (const variant of Object.values(DIAL_VARIANTS)) {
+    const el = els.variantOptions.querySelector(`[data-variant-latest="${variant.key}"]`);
+    if (!el) continue;
+    const c = conf ? dialConfigFor(conf, variant.key) : null;
     el.textContent = c && c.latest ? c.latest : pending ? '…' : '—';
   }
 }
 
 function renderDialCard(info) {
-  const { variant, conf, upgrade, noBox } = info;
+  const { variant, conf, canUpdate, noBox } = info;
   const brand = dialVariantBrand(variant);
 
   els.cardEyebrow.textContent = noBox ? 'XIAOTE 圆形表盘' : `XIAOTE 圆形表盘 · ${brand}`;
-  els.dialPill.textContent = noBox ? brand : upgrade ? '可更新' : '已是最新';
-  els.dialPill.dataset.kind = noBox ? 'brand' : upgrade ? 'update' : 'latest';
+  els.dialPill.textContent = noBox ? brand : canUpdate ? '可更新' : '已是最新';
+  els.dialPill.dataset.kind = noBox ? 'brand' : canUpdate ? 'update' : 'latest';
 
-  els.currentVersionBlock.hidden = noBox;
-  els.versionArrow.hidden = noBox;
-  els.versions.classList.toggle('versions--single', noBox);
-  els.currentVersion.textContent = noBox ? '' : state.dial.version;
-  els.latestVersion.textContent = conf.latest;
+  // 已是最新只显示当前版本；无盒子只有最新版本
+  const showCurrent = !noBox;
+  const showLatest = noBox || canUpdate;
+  const showChangelog = noBox || canUpdate;
+
+  els.currentVersionBlock.hidden = !showCurrent;
+  els.latestVersionBlock.hidden = !showLatest;
+  els.versionArrow.hidden = !(showCurrent && showLatest);
+  els.versions.classList.toggle('versions--single', !(showCurrent && showLatest));
+  els.currentVersion.textContent = showCurrent ? state.dial.version : '';
+  els.latestVersion.textContent = showLatest ? conf.latest : '';
 
   els.changelog.innerHTML = '';
   for (const line of conf.content) {
@@ -314,119 +324,95 @@ function renderDialCard(info) {
     li.textContent = line;
     els.changelog.appendChild(li);
   }
-  els.changelog.hidden = conf.content.length === 0;
+  els.changelog.hidden = !showChangelog || conf.content.length === 0;
 
-  els.updateBtn.hidden = noBox ? false : !upgrade;
-  els.latestNote.hidden = noBox ? true : upgrade;
+  els.updateBtn.hidden = noBox ? false : !canUpdate;
+  els.latestNote.hidden = noBox || canUpdate;
   els.switchVariantBtn.hidden = !noBox;
 }
 
 function renderDialHero() {
   const connected = !!state.box;
-  const noBox = state.noBox;
-  const noBoxActive = !connected && !!noBox;
-  const dialOk = connected && state.dial.status === 'ok';
+  const noBoxActive = !connected && !!state.noBox;
   const info = currentDialInfo();
+  const view = heroView({ connected, noBoxActive, info }) || {
+    key: 'idle',
+    title: '未连接',
+    sub: '等待连接',
+    arc: 0,
+  };
 
-  let key = 'idle';
-  let title = '未连接';
-  let sub = '等待连接';
-  let arc = 0; // null = 交给 CSS 的扫描动画
+  els.dial.dataset.state = view.key;
+  els.dialTitle.textContent = view.title;
+  els.dialSub.textContent = view.sub;
+  setDialArc(els.dialArc, view.arc ?? 0);
+}
 
+function heroView({ connected, noBoxActive, info }) {
   if (state.phase === 'connecting') {
-    key = 'connecting';
-    title = '连接中';
-    sub = '小特盒子';
-    arc = null;
-  } else if (state.phase === 'reading' || (connected && state.dial.status === 'reading')) {
-    key = 'reading';
-    title = '读取中';
-    sub = '表盘版本';
-    arc = null;
-  } else if (connected) {
-    if (state.dial.status === 'none') {
-      key = 'nodial';
-      title = '未检测到';
-      sub = '表盘';
-    } else if (dialOk) {
-      if (state.cloud.status === 'loading' || state.cloud.status === 'idle') {
-        key = 'checking';
-        title = '检查中';
-        sub = '版本比对';
-        arc = null;
-      } else if (state.cloud.status === 'error') {
-        key = 'error';
-        title = '获取失败';
-        sub = '请重试';
-      } else if (info) {
-        const short = shortVersion(state.dial.version);
-        if (info.upgrade) {
-          key = 'update';
-          title = '可更新';
-          sub = short;
-          arc = 0.72;
-        } else {
-          key = 'latest';
-          title = '已是最新';
-          sub = short;
-          arc = 1;
-        }
-      } else {
-        key = 'error';
-        title = '暂无配置';
-        sub = '请重试';
-      }
-    }
-  } else if (noBoxActive) {
-    if (noBox.step === 'pick') {
-      key = 'noBox';
-      title = '直接下载';
-      sub = '选择档位';
-    } else if (state.cloud.status === 'loading' || state.cloud.status === 'idle') {
-      key = 'checking';
-      title = '检查中';
-      sub = '版本比对';
-      arc = null;
-    } else if (state.cloud.status === 'error') {
-      key = 'error';
-      title = '获取失败';
-      sub = '请重试';
-    } else if (info) {
-      key = 'update';
-      title = '可下载';
-      sub = shortVersion(info.conf.latest);
-      arc = 0.72;
-    } else {
-      key = 'error';
-      title = '暂无配置';
-      sub = '请重试';
-    }
+    return { key: 'connecting', title: '连接中', sub: '小特盒子', arc: null };
+  }
+  if (state.phase === 'reading' || (connected && state.dial.status === 'reading')) {
+    return { key: 'reading', title: '读取中', sub: '表盘版本', arc: null };
   }
 
-  els.dial.dataset.state = key;
-  els.dialTitle.textContent = title;
-  els.dialSub.textContent = sub;
-
-  if (arc === null) {
-    els.dialArc.style.strokeDasharray = '';
-    els.dialArc.style.opacity = '';
-  } else {
-    els.dialArc.style.strokeDasharray = `${(arc * ARC_LENGTH).toFixed(1)} ${ARC_LENGTH.toFixed(1)}`;
-    els.dialArc.style.opacity = arc > 0 ? '1' : '0';
+  if (connected) {
+    if (state.dial.status === 'none') return { key: 'nodial', title: '未检测到', sub: '表盘' };
+    if (state.dial.status !== 'ok') return null;
+    const pending = cloudHeroView(info);
+    if (pending) return pending;
+    const short = shortVersion(state.dial.version);
+    return info.canUpdate
+      ? { key: 'update', title: '可更新', sub: short, arc: 0.72 }
+      : { key: 'latest', title: '已是最新', sub: short, arc: 1 };
   }
+
+  if (noBoxActive) {
+    if (state.noBox.step === 'pick') return { key: 'noBox', title: '直接下载', sub: '选择档位' };
+    const pending = cloudHeroView(info);
+    if (pending) return pending;
+    return { key: 'update', title: '可下载', sub: shortVersion(info.conf.latest), arc: 0.72 };
+  }
+
+  return null;
+}
+
+/** 云端还在加载 / 出错 / 没配置时，表盘中央该显示什么；信息就绪返回 null 交给调用方 */
+function cloudHeroView(info) {
+  if (state.cloud.status === 'loading' || state.cloud.status === 'idle') {
+    return { key: 'checking', title: '检查中', sub: '版本比对', arc: null };
+  }
+  if (state.cloud.status === 'error') return { key: 'error', title: '获取失败', sub: '请重试' };
+  if (!info) return { key: 'error', title: '暂无配置', sub: '请重试' };
+  return null;
 }
 
 /* ------------------------------------------------------------------ */
 /* 云端                                                                */
 /* ------------------------------------------------------------------ */
 
+let cloudWaiters = [];
+
+function settleCloudWaiters() {
+  const waiters = cloudWaiters;
+  cloudWaiters = [];
+  for (const resolve of waiters) resolve();
+}
+
+function whenCloudSettled() {
+  if (state.cloud.status === 'ready' || state.cloud.status === 'error') return Promise.resolve();
+  return new Promise((resolve) => cloudWaiters.push(resolve));
+}
+
 async function loadCloud() {
-  if (state.mockCase === 'cloudfail') {
+  if (state.cloud.status === 'loading') return;
+
+  if (state.mockCase && mockSpec(state.mockCase).cloudFail) {
     state.cloud = { status: 'error', data: null, error: new Error('mock: cloudfail') };
+    settleCloudWaiters();
     render();
     return;
   }
-  if (state.cloud.status === 'loading') return;
 
   state.cloud = { ...state.cloud, status: 'loading', error: null };
   render();
@@ -438,6 +424,7 @@ async function loadCloud() {
     console.warn('云端版本配置请求失败', err);
     state.cloud = { status: 'error', data: null, error: err };
   }
+  settleCloudWaiters();
   render();
 }
 
@@ -446,29 +433,11 @@ async function loadCloud() {
 /* ------------------------------------------------------------------ */
 
 function sessionOptions() {
-  // mock 的「表盘无应答」缩短超时，别让演示等 10 秒
-  if (state.mockCase === 'nodial') return { timeoutMs: 700, attempts: 2, retryDelayMs: 150 };
-  return {};
+  return (state.mockCase && mockSpec(state.mockCase).session) || {};
 }
 
 function createMockTransport() {
-  const c = state.mockCase;
-  if (c === 'nodial') return new MockBox({ mode: 'nodial' });
-  if (c === 'latest') {
-    return new MockBox({
-      getVersion: () => {
-        const conf = state.cloud.data && state.cloud.data.conf && state.cloud.data.conf['A'];
-        return (conf && conf.latest) || 'HUARN_20250612';
-      },
-    });
-  }
-  if (c === 'legacy') return new MockBox({ getVersion: () => 'HUARN_20250611', protocol: 'legacy' });
-  return new MockBox({ getVersion: () => 'HUARN_20250611' });
-}
-
-function isPickerCancel(err) {
-  const msg = String((err && err.message) || err || '');
-  return (err && err.name === 'NotFoundError') || /cancel|user dismissed|canceled/i.test(msg);
+  return createMockBox(state.mockCase, { cloud: state.cloud.data });
 }
 
 function connectErrorMessage(err) {
@@ -482,6 +451,7 @@ async function connectNew() {
   if (state.phase === 'connecting' || state.phase === 'reading') return;
 
   if (state.mockCase) {
+    if (mockSpec(state.mockCase).waitCloud) await whenCloudSettled();
     await connectTransport(createMockTransport());
     return;
   }
@@ -514,7 +484,7 @@ async function connectTransport(transport) {
 
   state.noBox = null;
   state.phase = 'connecting';
-  state.dial = { status: 'idle', version: '', protocol: '' };
+  state.dial = emptyDial();
   render();
 
   const session = new BoxSession(transport, sessionOptions());
@@ -538,35 +508,36 @@ async function connectTransport(transport) {
   if (transport.device) state.lastDevice = transport.device;
 
   state.phase = 'reading';
-  state.dial = { status: 'reading', version: '', protocol: '' };
+  state.dial = { status: 'reading', version: '' };
   render();
 
   if (state.cloud.status !== 'ready' && state.cloud.status !== 'loading') loadCloud();
 
+  if (!(await readDialInto(session))) return;
+  state.phase = 'connected';
+  render();
+}
+
+/** 跑一次 readDialVersion 并把结果写进 state.dial；会话已失效则返回 false */
+async function readDialInto(session) {
   let result = null;
   try {
     result = await session.readDialVersion();
-  } catch (err) {
+  } catch {
     // 中途断开：onDisconnect 已把界面复位
-    return;
+    return false;
   }
+  if (!state.box || state.box.session !== session) return false;
 
-  if (!state.box || state.box.session !== session) return;
-
-  if (result && result.version) {
-    state.dial = { status: 'ok', version: result.version, protocol: result.protocol };
-  } else {
-    state.dial = { status: 'none', version: '', protocol: '' };
-  }
-  state.phase = 'connected';
-  render();
+  state.dial = result && result.version ? { status: 'ok', version: result.version } : { status: 'none', version: '' };
+  return true;
 }
 
 function handleUnexpectedDisconnect(transport) {
   if (!state.box || state.box.transport !== transport) return;
   state.box = null;
   state.phase = 'idle';
-  state.dial = { status: 'idle', version: '', protocol: '' };
+  state.dial = emptyDial();
   if (sheet.isOpen) sheet.close();
   toast('蓝牙已断开');
   render();
@@ -578,7 +549,7 @@ function disconnect({ silent = false } = {}) {
   if (!box) return;
   state.box = null;
   state.phase = 'idle';
-  state.dial = { status: 'idle', version: '', protocol: '' };
+  state.dial = emptyDial();
   try {
     box.session.setConnected(false);
     box.transport.disconnect();
@@ -598,22 +569,9 @@ async function refreshGrantedDevices() {
 async function retryDialRead() {
   if (!state.box) return;
   const { session } = state.box;
-  state.dial = { status: 'reading', version: '', protocol: '' };
+  state.dial = { status: 'reading', version: '' };
   render();
-
-  let result = null;
-  try {
-    result = await session.readDialVersion();
-  } catch {
-    return;
-  }
-  if (!state.box || state.box.session !== session) return;
-
-  state.dial =
-    result && result.version
-      ? { status: 'ok', version: result.version, protocol: result.protocol }
-      : { status: 'none', version: '', protocol: '' };
-  render();
+  if (await readDialInto(session)) render();
 }
 
 function onProblemRetry() {
@@ -649,105 +607,14 @@ function leaveNoBox() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 更新弹层 + 下载                                                     */
+/* 更新弹层                                                            */
 /* ------------------------------------------------------------------ */
-
-function resetSheet() {
-  state.download = { status: 'idle', progress: null, loaded: 0, total: 0, blob: null, file: null };
-  setSheetView('idle');
-  els.shareBtn.hidden = true;
-  els.shareBtn.onclick = null;
-  setProgress(0);
-}
-
-function setSheetView(view) {
-  els.sheetIdle.hidden = view !== 'idle';
-  els.sheetProgress.hidden = view !== 'downloading';
-  els.sheetDone.hidden = view !== 'done';
-  els.sheetError.hidden = view !== 'error';
-}
-
-function setProgress(frac) {
-  const track = els.progressTrack;
-  if (frac == null) {
-    track.classList.add('is-indeterminate');
-    track.setAttribute('aria-valuenow', '0');
-    els.progressPct.textContent = '…';
-    return;
-  }
-  track.classList.remove('is-indeterminate');
-  const clamped = Math.max(0, Math.min(1, frac));
-  const pct = Math.round(clamped * 100);
-  track.setAttribute('aria-valuenow', String(pct));
-  els.progressPct.textContent = `${pct}%`;
-  els.progressFill.style.transform = `scaleX(${Math.max(0.001, clamped)})`;
-}
 
 function openUpdateSheet() {
   const info = currentDialInfo();
-  if (!info || !info.upgrade) return;
-  resetSheet();
+  if (!info || !info.canUpdate) return;
+  updateFlow.reset();
   sheet.open();
-}
-
-function vibrate(ms) {
-  try {
-    if (navigator.vibrate) navigator.vibrate(ms);
-  } catch {}
-}
-
-function setupShare(file) {
-  let can = false;
-  try {
-    can = !!(navigator.share && navigator.canShare && navigator.canShare({ files: [file] }));
-  } catch {}
-  els.shareBtn.hidden = !can;
-  els.shareBtn.onclick = async () => {
-    try {
-      await navigator.share({ files: [file], title: 'update.bin' });
-    } catch (err) {
-      if (err && err.name === 'AbortError') return;
-      toast('无法分享文件');
-    }
-  };
-}
-
-async function startDownload() {
-  if (state.download.status === 'downloading') return;
-
-  const info = currentDialInfo();
-  if (!info || !info.conf.downloadUrl) {
-    setSheetView('error');
-    return;
-  }
-
-  state.download = { status: 'downloading', progress: 0, loaded: 0, total: 0, blob: null, file: null };
-  setSheetView('downloading');
-  setProgress(0);
-
-  try {
-    const { blob } = await fetchFirmwareBlob(info.conf.downloadUrl, {
-      onProgress: (frac, loaded, total) => {
-        state.download.progress = frac;
-        state.download.loaded = loaded;
-        state.download.total = total;
-        if (state.download.status === 'downloading') setProgress(frac);
-      },
-    });
-
-    const file = new File([blob], 'update.bin', { type: 'application/octet-stream' });
-    state.download = { status: 'done', progress: 1, loaded: blob.size, total: blob.size, blob, file };
-
-    saveBlob(blob, 'update.bin');
-    setupShare(file);
-    setSheetView('done');
-    vibrate(12);
-  } catch (err) {
-    console.warn('固件下载失败', err);
-    state.download = { status: 'error', progress: 0, loaded: 0, total: 0, blob: null, file: null };
-    setSheetView('error');
-    toast('固件下载失败');
-  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -762,22 +629,40 @@ function toast(message) {
   toastTimer = setTimeout(() => els.toast.classList.remove('is-visible'), 2400);
 }
 
-function buildDialTicks() {
-  const NS = 'http://www.w3.org/2000/svg';
-  const cx = 130;
-  const cy = 130;
-  for (let i = 0; i < 60; i++) {
-    const major = i % 5 === 0;
-    const angle = (i * 6 * Math.PI) / 180;
-    const r1 = major ? 103 : 107;
-    const r2 = 112;
-    const line = document.createElementNS(NS, 'line');
-    line.setAttribute('x1', (cx + Math.sin(angle) * r1).toFixed(2));
-    line.setAttribute('y1', (cy - Math.cos(angle) * r1).toFixed(2));
-    line.setAttribute('x2', (cx + Math.sin(angle) * r2).toFixed(2));
-    line.setAttribute('y2', (cy - Math.cos(angle) * r2).toFixed(2));
-    line.setAttribute('class', major ? 'tick tick--major' : 'tick');
-    els.dialTicks.appendChild(line);
+function buildVariantOptions() {
+  for (const variant of Object.values(DIAL_VARIANTS)) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'variant-option';
+    btn.dataset.variant = variant.key;
+
+    const left = document.createElement('span');
+    left.className = 'variant-left';
+    const name = document.createElement('span');
+    name.className = 'variant-name';
+    name.textContent = variant.brand;
+    const meta = document.createElement('span');
+    meta.className = 'variant-meta';
+    meta.append('版本号含 ');
+    const code = document.createElement('code');
+    code.textContent = variant.hint;
+    meta.append(code);
+    left.append(name, meta);
+
+    const right = document.createElement('span');
+    right.className = 'variant-right';
+    const label = document.createElement('span');
+    label.className = 'variant-right-label';
+    label.textContent = '最新版本';
+    const latest = document.createElement('span');
+    latest.className = 'variant-latest-value';
+    latest.dataset.variantLatest = variant.key;
+    latest.textContent = '—';
+    right.append(label, latest);
+
+    btn.append(left, right);
+    btn.addEventListener('click', () => pickNoBoxVariant(variant.key));
+    els.variantOptions.appendChild(btn);
   }
 }
 
@@ -789,21 +674,17 @@ function init() {
   state.mockCase = mockCaseFromUrl();
   state.supported = !!state.mockCase || webBluetoothSupported();
 
-  buildDialTicks();
+  buildDialTicks(els.dialTicks);
+  buildVariantOptions();
 
   els.connectBtn.addEventListener('click', connectNew);
   els.reconnectBtn.addEventListener('click', reconnectLast);
   els.disconnectBtn.addEventListener('click', () => disconnect());
   els.noBoxEntry.addEventListener('click', enterNoBox);
-  els.pickVariantA.addEventListener('click', () => pickNoBoxVariant('A'));
-  els.pickVariantB.addEventListener('click', () => pickNoBoxVariant('B'));
   els.switchVariantBtn.addEventListener('click', backToPick);
   els.noBoxBackBtn.addEventListener('click', leaveNoBox);
   els.updateBtn.addEventListener('click', openUpdateSheet);
   els.problemRetryBtn.addEventListener('click', onProblemRetry);
-  els.downloadBtn.addEventListener('click', startDownload);
-  els.retryDownloadBtn.addEventListener('click', startDownload);
-  els.redownloadBtn.addEventListener('click', startDownload);
   els.doneBtn.addEventListener('click', () => sheet.close());
 
   render();

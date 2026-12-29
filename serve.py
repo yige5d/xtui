@@ -43,6 +43,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=ROOT, **kw)
 
+    def translate_path(self, path):
+        fs = super().translate_path(path)
+        rel = os.path.relpath(fs, ROOT)
+        # 不对外暴露 .git 与自签证书目录
+        if rel.split(os.sep, 1)[0] in (".git", "certs"):
+            return os.path.join(ROOT, ".blocked")
+        return fs
+
     def end_headers(self):
         p = self.path.split("?")[0]
         if p.endswith((".html", ".js", ".css")):
