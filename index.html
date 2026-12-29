@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0b0d" />
+  <meta name="color-scheme" content="dark" />
+  <title>XIAOTE 圆形表盘升级</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='25' fill='none' stroke='%23ff4d00' stroke-width='8'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-name">XIAOTE</span>
+        <span class="brand-rule" aria-hidden="true"></span>
+        <span class="brand-sub">圆形表盘升级</span>
+      </div>
+      <div class="topbar-actions">
+        <span class="badge-mock" id="mockBadge" hidden>模拟</span>
+        <button class="text-button" id="disconnectBtn" type="button" hidden>断开</button>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="hero" aria-label="圆形表盘">
+        <div class="dial" id="dial" data-state="idle">
+          <svg class="dial-svg" viewBox="0 0 260 260" aria-hidden="true" focusable="false">
+            <defs>
+              <linearGradient id="arcGradient" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#ff7a2f" />
+                <stop offset="100%" stop-color="#ff4d00" />
+              </linearGradient>
+            </defs>
+            <circle class="dial-track" cx="130" cy="130" r="116" />
+            <g class="dial-ticks" id="dialTicks"></g>
+            <circle class="dial-arc" id="dialArc" cx="130" cy="130" r="116" stroke="url(#arcGradient)" />
+          </svg>
+          <div class="dial-center">
+            <span class="dial-kicker">XIAOTE</span>
+            <span class="dial-title" id="dialTitle">未连接</span>
+            <span class="dial-sub" id="dialSub">等待连接</span>
+          </div>
+        </div>
+      </section>
+
+      <div class="status" role="status" aria-live="polite">
+        <span class="status-spinner" id="statusSpinner" aria-hidden="true" hidden></span>
+        <span class="status-text" id="statusText"></span>
+      </div>
+
+      <section class="actions" id="connectActions">
+        <button class="button button--primary" id="connectBtn" type="button">连接小特盒子</button>
+        <button class="button button--secondary" id="reconnectBtn" type="button" hidden></button>
+      </section>
+
+      <section class="card notice" id="unsupportedNotice" hidden>
+        <h2 class="notice-title">当前环境无法使用 Web Bluetooth</h2>
+        <p class="notice-body" id="unsupportedText"></p>
+      </section>
+
+      <div class="no-box-entry" id="noBoxEntryWrap" hidden>
+        <button class="ghost-link" id="noBoxEntry" type="button">盒子不在身边？直接下载固件</button>
+      </div>
+
+      <section class="card no-box-card" id="noBoxPickCard" hidden aria-live="polite">
+        <div class="card-head">
+          <span class="card-eyebrow">无盒子下载</span>
+        </div>
+        <h2 class="picker-title">选择你的表盘档位</h2>
+        <p class="picker-hint">之前连过盒子 / app 固件升级页里看到的表盘版本串：含 <code>HUAR</code> 选华锐，含 <code>HANC</code> 选瀚彩。</p>
+        <div class="variant-options">
+          <button class="variant-option" id="pickVariantA" type="button">
+            <span class="variant-left">
+              <span class="variant-name">华锐</span>
+              <span class="variant-meta">版本号含 <code>HUAR</code></span>
+            </span>
+            <span class="variant-right">
+              <span class="variant-right-label">最新版本</span>
+              <span class="variant-latest-value" id="latestA">—</span>
+            </span>
+          </button>
+          <button class="variant-option" id="pickVariantB" type="button">
+            <span class="variant-left">
+              <span class="variant-name">瀚彩</span>
+              <span class="variant-meta">版本号含 <code>HANC</code></span>
+            </span>
+            <span class="variant-right">
+              <span class="variant-right-label">最新版本</span>
+              <span class="variant-latest-value" id="latestB">—</span>
+            </span>
+          </button>
+        </div>
+      </section>
+
+      <section class="card dial-card" id="dialCard" hidden aria-live="polite">
+        <div class="card-head">
+          <span class="card-eyebrow" id="cardEyebrow">XIAOTE 圆形表盘</span>
+          <span class="pill" id="dialPill">可更新</span>
+        </div>
+
+        <div class="versions" id="versions">
+          <div class="version-block" id="currentVersionBlock">
+            <span class="version-label">当前版本</span>
+            <span class="version-value" id="currentVersion">—</span>
+          </div>
+          <span class="version-arrow" id="versionArrow" aria-hidden="true">→</span>
+          <div class="version-block">
+            <span class="version-label">最新版本</span>
+            <span class="version-value" id="latestVersion">—</span>
+          </div>
+        </div>
+
+        <ul class="changelog" id="changelog"></ul>
+
+        <button class="button button--primary button--wide" id="updateBtn" type="button">更新</button>
+        <p class="latest-note" id="latestNote" hidden>当前已是最新版</p>
+        <button class="text-button switch-variant" id="switchVariantBtn" type="button" hidden>换一档</button>
+      </section>
+
+      <section class="card problem-card" id="problemCard" hidden aria-live="polite">
+        <div class="problem-icon" aria-hidden="true">!</div>
+        <h2 class="problem-title" id="problemTitle"></h2>
+        <p class="problem-body" id="problemBody"></p>
+        <button class="button button--primary" id="problemRetryBtn" type="button">重试</button>
+      </section>
+
+      <button class="text-button no-box-back" id="noBoxBackBtn" type="button" hidden></button>
+    </main>
+
+    <footer class="footer">
+      <span>XIAOTE BOX DIAL</span>
+    </footer>
+  </div>
+
+  <div class="scrim" id="scrim" hidden></div>
+
+  <section
+    class="sheet"
+    id="updateSheet"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="sheetHeading"
+    aria-hidden="true"
+    tabindex="-1"
+    hidden
+  >
+    <div class="sheet-head" data-drag-handle>
+      <div class="sheet-grabber" aria-hidden="true"><span></span></div>
+      <p class="sheet-eyebrow">XIAOTE BOX DIAL</p>
+      <h2 class="sheet-heading" id="sheetHeading">正在更新</h2>
+    </div>
+
+    <div class="sheet-body">
+      <p class="sheet-info">本次需更新仪表盘 UI 固件。<br />请下载并手动安装固件，即可完成更新。</p>
+
+      <div class="sheet-view" id="sheetIdle">
+        <button class="button button--primary button--wide" id="downloadBtn" type="button">下载仪表盘 UI 固件</button>
+      </div>
+
+      <div class="sheet-view" id="sheetProgress" hidden>
+        <div class="progress-head">
+          <span class="progress-pct" id="progressPct">0%</span>
+          <span class="progress-label">下载固件中，请勿退出界面</span>
+        </div>
+        <div class="progress-track" id="progressTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+      </div>
+
+      <div class="sheet-view sheet-done" id="sheetDone" hidden>
+        <div class="done-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+        </div>
+        <p class="done-title">已保存 update.bin</p>
+        <p class="done-sub">请按手动更新流程安装固件</p>
+        <div class="done-secondary">
+          <button class="button button--secondary" id="redownloadBtn" type="button">重新下载</button>
+          <button class="button button--secondary" id="shareBtn" type="button" hidden>分享文件</button>
+        </div>
+        <button class="button button--primary button--wide" id="doneBtn" type="button">完成</button>
+      </div>
+
+      <div class="sheet-view" id="sheetError" hidden>
+        <p class="sheet-error-text">固件下载失败</p>
+        <button class="button button--primary button--wide" id="retryDownloadBtn" type="button">重新下载</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

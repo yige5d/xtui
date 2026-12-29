@@ -1,0 +1,10 @@
+{
+  "name": "xtui",
+  "private": true,
+  "type": "module",
+  "description": "XIAOTE 圆形表盘升级（纯静态站点）",
+  "scripts": {
+    "test": "node --test tests/",
+    "serve": "python3 serve.py --https"
+  }
+}
