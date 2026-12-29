@@ -96,4 +96,4 @@ node --test tests/     # 或 npm test
 
 - 未在真机上实测（BLE 链路按小程序源码实现，协议层有单测 + `?mock=1` 全流程演示）。
 - 云端 `isOverseas: false` 档目前返回占位 `{"a": 1}`，站点固定请求 `true` 档。
-- 不支持 Web Bluetooth 的浏览器无法连接小特盒子，只显示提示；「盒子不在身边？直接下载固件」的无盒子下载不受影响，仍可用。
+- 不支持 Web Bluetooth 的浏览器只显示提示，不做降级。
